@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = "1.0.2";
+const VERSION = "1.0.3";
 const RORA_BASE = process.env.RORA_BASE || "https://hsk-555.github.io/rora";
 const CFG_FILE = path.join(DIR, "config.json");
 const EXAMPLE_CFG = path.join(DIR, "config.example.json");
