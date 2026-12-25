@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 const RORA_BASE = process.env.RORA_BASE || "https://hsk-555.github.io/rora";
 const CFG_FILE = path.join(DIR, "config.json");
 const EXAMPLE_CFG = path.join(DIR, "config.example.json");
@@ -424,10 +424,37 @@ async function handleTelegramCommand(text) {
       "/net — check internet\n" +
       "/ip — phone IP & movies URL\n" +
       "/logs [n] — recent log lines\n" +
+      "/config — show enabled/disabled jobs\n" +
+      "/enable <job> | /disable <job> — toggle a job\n" +
+      "/restart — restart Rora\n" +
       "/update — check for GitHub updates now\n" +
       `/run <job> — run a job now (${jobList})\n` +
       "Shortcuts: /morning, /reminders, /psc, /watch, /price"
     );
+  }
+  if (cmd === "/restart") {
+    await send("🔄 Restarting Rora…");
+    const { spawn } = await import("node:child_process");
+    spawn("bash", [path.join(DIR, "rora.sh"), "restart"], { detached: true, stdio: "ignore" }).unref();
+    return;
+  }
+  if (cmd === "/config") {
+    const lines = Object.keys(JOBS).filter((k) => k !== "update").map((k) => {
+      const on = cfg[k]?.on !== false && (cfg[k]?.on === true || EXTRA_JOBS.some((x) => x.name === k));
+      return `${on ? "🟢" : "⚪"} ${k}`;
+    });
+    return send(`⚙️ Jobs config:\n${lines.join("\n")}\n\nUse /enable <job> or /disable <job>`);
+  }
+  if (cmd === "/enable" || cmd === "/disable") {
+    const target = arg?.toLowerCase();
+    if (!target || !JOBS[target] || target === "update") return send(`❓ Specify a job: ${Object.keys(JOBS).filter((k) => k !== "update").join(", ")}`);
+    const on = cmd === "/enable";
+    cfg[target] = { ...(cfg[target] || {}), on };
+    writeAtomic(CFG_FILE, JSON.stringify(cfg, null, 2) + "\n", 0o600);
+    await send(`${on ? "🟢 Enabled" : "⚪ Disabled"} ${target}. Restarting Rora…`);
+    const { spawn } = await import("node:child_process");
+    spawn("bash", [path.join(DIR, "rora.sh"), "restart"], { detached: true, stdio: "ignore" }).unref();
+    return;
   }
   if (cmd === "/update") {
     await send("🔍 Checking for updates…");
