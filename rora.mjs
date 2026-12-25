@@ -7,6 +7,7 @@
 // Messages go to Telegram when config.telegram has a bot token + chat id; otherwise they are only printed/logged.
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
@@ -368,5 +369,100 @@ if (cmd === "test") {
     const type = jc?.time ? "daily" : x.schedule.type;
     if (type === "daily") daily(x.name, jc?.time || x.schedule.time || "08:00");
     else every(x.name, jc?.every_min || x.schedule.min || 60);
+  }
+  if (j.telegram?.token && j.telegram?.chat) startTelegramPolling();
+}
+
+function getLocalIp() {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const iface of list || []) {
+      if (iface.family === "IPv4" && !iface.internal) return iface.address;
+    }
+  }
+  return null;
+}
+
+async function handleTelegramCommand(text) {
+  const parts = text.trim().split(/\s+/);
+  const cmd = parts[0].split("@")[0].toLowerCase();
+  const arg = parts[1];
+
+  if (cmd === "/start" || cmd === "/help") {
+    const jobList = Object.keys(JOBS).join(", ");
+    return send(
+      "🤖 Rora commands:\n" +
+      "/status — server & battery status\n" +
+      "/heat — live battery temp & health\n" +
+      "/net — check internet\n" +
+      "/ip — phone IP & movies URL\n" +
+      "/logs [n] — recent log lines\n" +
+      `/run <job> — run a job now (${jobList})\n` +
+      "Shortcuts: /morning, /reminders, /psc, /watch, /price"
+    );
+  }
+  if (cmd === "/status") {
+    const b = await battery();
+    const bat = b ? `${b.temperature}°C, ${b.health}, ${b.percentage}% (${b.status})` : "unavailable";
+    const upMin = Math.round(process.uptime() / 60);
+    return send(`📊 Rora status\n• Uptime: ${upMin} min\n• Paused: ${paused ? "YES (overheat)" : "no"}\n• Battery: ${bat}\n• Jobs: ${Object.keys(JOBS).join(", ")}`);
+  }
+  if (cmd === "/heat") {
+    const b = await battery();
+    return send(b ? `🌡️ Battery: ${b.temperature}°C, ${b.health}, ${b.percentage}% (${b.status})` : "🌡️ Can't read battery (Termux:API needed)");
+  }
+  if (cmd === "/net") {
+    const up = await online();
+    return send(`📶 Internet is ${up ? "UP" : "DOWN"}`);
+  }
+  if (cmd === "/ip") {
+    const ip = getLocalIp();
+    return send(ip ? `🎬 Movies page: http://${ip}:8090` : "🌐 No Wi-Fi IP found");
+  }
+  if (cmd === "/logs") {
+    const n = Math.min(40, Math.max(1, Number(arg) || 15));
+    if (!fs.existsSync(LOG_FILE)) return send("📄 No logs yet.");
+    const lines = fs.readFileSync(LOG_FILE, "utf8").trim().split("\n").slice(-n).join("\n");
+    return send(`📄 Last ${n} log lines:\n\n${lines.slice(-3500)}`);
+  }
+  if (cmd === "/run" || cmd === "/test") {
+    if (!arg || !JOBS[arg]) return send(`❓ Unknown job. Available: ${Object.keys(JOBS).join(", ")}`);
+    await send(`▶ Running ${arg}…`);
+    await run(arg);
+    return send(`✅ ${arg} finished.`);
+  }
+  const short = cmd.slice(1);
+  if (JOBS[short]) {
+    await send(`▶ Running ${short}…`);
+    await run(short);
+    return send(`✅ ${short} finished.`);
+  }
+}
+
+async function startTelegramPolling() {
+  const { token, chat } = cfg.telegram;
+  let offset = 0;
+  log("Telegram command listener started.");
+  while (true) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`, {
+        signal: AbortSignal.timeout(35000),
+      });
+      const u = await r.json();
+      if (!u.ok) {
+        if (u.error_code === 409) { log("Telegram polling stopped: 409 conflict (another instance running)."); return; }
+        await new Promise((ok) => setTimeout(ok, 5000));
+        continue;
+      }
+      for (const upd of u.result || []) {
+        offset = upd.update_id + 1;
+        const msg = upd.message;
+        if (!msg?.text || String(msg.chat?.id) !== String(chat)) continue;
+        if (msg.text.startsWith("/")) {
+          await handleTelegramCommand(msg.text).catch((e) => log("tg cmd error:", e.message));
+        }
+      }
+    } catch {
+      await new Promise((ok) => setTimeout(ok, 5000));
+    }
   }
 }
