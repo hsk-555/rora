@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
+const VERSION = "1.0.1";
+const RORA_BASE = process.env.RORA_BASE || "https://hsk-555.github.io/rora";
 const CFG_FILE = path.join(DIR, "config.json");
 const EXAMPLE_CFG = path.join(DIR, "config.example.json");
 const STATE_FILE = path.join(DIR, "state.json");
@@ -278,7 +280,7 @@ async function heat() {
   }
 }
 
-const JOBS = { psc, watch, price, morning, reminders, net: netJob, heat };
+const JOBS = { psc, watch, price, morning, reminders, net: netJob, heat, update: checkUpdate };
 const JOBS_DIR = path.join(DIR, "jobs");
 const EXTRA_JOBS = [];
 
@@ -370,7 +372,33 @@ if (cmd === "test") {
     if (type === "daily") daily(x.name, jc?.time || x.schedule.time || "08:00");
     else every(x.name, jc?.every_min || x.schedule.min || 60);
   }
+  if (j.update?.on !== false) every("update", j.update?.every_min || 15);
   if (j.telegram?.token && j.telegram?.chat) startTelegramPolling();
+}
+
+async function checkUpdate() {
+  const res = await fetch(`${RORA_BASE}/version.json?t=${Date.now()}`, {
+    headers: { "user-agent": UA },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) return;
+  const remote = await res.json();
+  if (!remote?.version || remote.version === VERSION) return;
+
+  await send(`Updating....(${remote.version})`);
+  log(`Updating from ${VERSION} to ${remote.version}...`);
+
+  for (const f of ["rora.mjs", "movies.mjs", "rora.sh", "config.example.json"]) {
+    const r = await fetch(`${RORA_BASE}/${f}?t=${Date.now()}`, {
+      headers: { "user-agent": UA },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!r.ok) throw new Error(`Failed to download ${f}: HTTP ${r.status}`);
+    writeAtomic(path.join(DIR, f), await r.text(), f.endsWith(".sh") || f.endsWith(".mjs") ? 0o755 : undefined);
+  }
+
+  const { spawn } = await import("node:child_process");
+  spawn("bash", [path.join(DIR, "rora.sh"), "restart"], { detached: true, stdio: "ignore" }).unref();
 }
 
 function getLocalIp() {
@@ -390,15 +418,21 @@ async function handleTelegramCommand(text) {
   if (cmd === "/start" || cmd === "/help") {
     const jobList = Object.keys(JOBS).join(", ");
     return send(
-      "🤖 Rora commands:\n" +
+      `🤖 Rora v${VERSION} commands:\n` +
       "/status — server & battery status\n" +
       "/heat — live battery temp & health\n" +
       "/net — check internet\n" +
       "/ip — phone IP & movies URL\n" +
       "/logs [n] — recent log lines\n" +
+      "/update — check for GitHub updates now\n" +
       `/run <job> — run a job now (${jobList})\n` +
       "Shortcuts: /morning, /reminders, /psc, /watch, /price"
     );
+  }
+  if (cmd === "/update") {
+    await send("🔍 Checking for updates…");
+    await checkUpdate();
+    return send(`✅ Already on latest version (${VERSION}).`);
   }
   if (cmd === "/status") {
     const b = await battery();
