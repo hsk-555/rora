@@ -112,10 +112,16 @@ ${files.length ? files.map((f) => `<p><a style="color:#7fb2ff" href="/play/${enc
         "content-range": `bytes ${start}-${end}/${size}`,
         "content-length": end - start + 1,
       });
-      return fs.createReadStream(p, { start, end }).pipe(res);
+      const stream = fs.createReadStream(p, { start, end });
+      stream.on("error", () => res.destroy());
+      res.on("close", () => stream.destroy());
+      return stream.pipe(res);
     }
     res.writeHead(200, { "content-type": type, "accept-ranges": "bytes", "content-length": size });
-    return fs.createReadStream(p).pipe(res);
+    const stream = fs.createReadStream(p);
+    stream.on("error", () => res.destroy());
+    res.on("close", () => stream.destroy());
+    return stream.pipe(res);
   }
 
   res.writeHead(404); res.end("not found");

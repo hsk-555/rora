@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = "1.0.3";
+const VERSION = "1.0.4";
 const RORA_BASE = process.env.RORA_BASE || "https://hsk-555.github.io/rora";
 const CFG_FILE = path.join(DIR, "config.json");
 const EXAMPLE_CFG = path.join(DIR, "config.example.json");
@@ -147,7 +147,7 @@ function localDateKey(d = new Date(), tz = cfg.timezone) {
 function localHourMin(d = new Date(), tz = cfg.timezone) {
   if (tz) {
     try {
-      const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d);
+      const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d);
       return [Number(parts.find((p) => p.type === "hour")?.value || 0), Number(parts.find((p) => p.type === "minute")?.value || 0)];
     } catch {}
   }
@@ -188,7 +188,8 @@ async function price() {
       // "raw": true matches the pattern on the page's HTML (e.g. a price class); otherwise on its plain text.
       const m = (p.raw ? html : clean(html)).match(new RegExp(p.pattern || "₹\\s?([\\d,]+)"));
       if (!m) { log(`${p.name}: price not found on the page (the shop may block checks, or change "pattern")`); continue; }
-      const val = Number(m[1].replace(/,/g, "")), key = `price:${p.url}`, legacyKey = `price${i}`;
+      const val = Number((m[1] ?? m[0]).replace(/[^\d.]/g, "")), key = `price:${p.url}`, legacyKey = `price${i}`;
+      if (!Number.isFinite(val)) { log(`${p.name}: price not found on the page (pattern matched non-number)`); continue; }
       const last = state[key] ?? state[legacyKey];
       if (!TEST) {
         state[key] = val;
@@ -221,7 +222,7 @@ async function morning() {
 }
 
 async function reminders() {
-  const r = cfg.reminders, today = new Date(); today.setHours(0, 0, 0, 0);
+  const r = cfg.reminders, today = new Date(localDateKey() + "T00:00:00");
   const due = [];
   for (const it of r.items || []) {
     let d;
@@ -381,9 +382,9 @@ async function checkUpdate() {
     headers: { "user-agent": UA },
     signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) return;
+  if (!res.ok) return false;
   const remote = await res.json();
-  if (!remote?.version || remote.version === VERSION) return;
+  if (!remote?.version || remote.version === VERSION) return false;
 
   await send(`Updating....(${remote.version})`);
   log(`Updating from ${VERSION} to ${remote.version}...`);
@@ -399,6 +400,7 @@ async function checkUpdate() {
 
   const { spawn } = await import("node:child_process");
   spawn("bash", [path.join(DIR, "rora.sh"), "restart"], { detached: true, stdio: "ignore" }).unref();
+  return true;
 }
 
 function getLocalIp() {
@@ -458,8 +460,8 @@ async function handleTelegramCommand(text) {
   }
   if (cmd === "/update") {
     await send("🔍 Checking for updates…");
-    await checkUpdate();
-    return send(`✅ Already on latest version (${VERSION}).`);
+    if (!await checkUpdate()) return send(`✅ Already on latest version (${VERSION}).`);
+    return;
   }
   if (cmd === "/status") {
     const b = await battery();
@@ -486,10 +488,11 @@ async function handleTelegramCommand(text) {
     return send(`📄 Last ${n} log lines:\n\n${lines.slice(-3500)}`);
   }
   if (cmd === "/run" || cmd === "/test") {
-    if (!arg || !JOBS[arg]) return send(`❓ Unknown job. Available: ${Object.keys(JOBS).join(", ")}`);
-    await send(`▶ Running ${arg}…`);
-    await run(arg);
-    return send(`✅ ${arg} finished.`);
+    const target = arg?.toLowerCase();
+    if (!target || !JOBS[target]) return send(`❓ Unknown job. Available: ${Object.keys(JOBS).join(", ")}`);
+    await send(`▶ Running ${target}…`);
+    await run(target);
+    return send(`✅ ${target} finished.`);
   }
   const short = cmd.slice(1);
   if (JOBS[short]) {
